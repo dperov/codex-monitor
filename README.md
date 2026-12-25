@@ -167,6 +167,18 @@ Current diagnostic thresholds:
 
 Warnings are heuristics, not proof of inefficiency. Thresholds are currently fixed in the source.
 
+## Debug logging
+
+Enable diagnostic logging with `--debug` in any mode. Messages are written simultaneously to the console (stderr) and to an append-only UTF-8 log file, `codex-monitor.log` in the current directory by default.
+
+```sh
+python codex_monitor.py monitor --debug
+python codex_monitor.py stats --today --debug --debug-log stats-debug.log
+python codex_monitor.py report --week --debug --debug-log report-debug.log --output report.md
+```
+
+Debug output includes session discovery, token deltas, duplicate counters, resets, malformed records, incomplete lines and unreadable files. Standard output remains separate for usage data. The log may contain local paths and session identifiers; review it before sharing. Debug logging is disabled by default; --debug-log alone does not enable it.
+
 ## CLI reference
 
 | Argument | Purpose |
@@ -184,6 +196,8 @@ Warnings are heuristics, not proof of inefficiency. Thresholds are currently fix
 | --by FIELD | Statistics grouping: pwd, model, effort, session, day, hour |
 | --format text/json/csv | Statistics output format |
 | --output PATH | Write statistics or report to a file |
+| --debug | Enable console and file diagnostic logging |
+| --debug-log PATH | Debug log path (default: codex-monitor.log) |
 | --help | Show command-line help |
 
 Live mode writes to stdout; period, grouping, format and output options are intended for historical modes. Reports always use Markdown and include all supported groupings.
