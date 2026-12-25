@@ -1,10 +1,25 @@
 import argparse, json, os, time, sys, csv, io
+import logging
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from collections import Counter, defaultdict
 
 KEYS = ('input_tokens','cached_input_tokens','output_tokens','reasoning_output_tokens')
 UTC = timezone.utc
+LOG = logging.getLogger('codex_monitor')
+LOG.addHandler(logging.NullHandler())
+LOG.propagate = False
+
+def configure_logging(enabled, path):
+    if not enabled:
+        return
+    LOG.setLevel(logging.DEBUG)
+    LOG.propagate = False
+    formatter = logging.Formatter('%(asctime)s %(levelname)s %(message)s')
+    for handler in (logging.StreamHandler(sys.stderr), logging.FileHandler(path, encoding='utf-8')):
+        handler.setFormatter(formatter)
+        LOG.addHandler(handler)
+
 
 def timestamp(s):
     d = datetime.fromisoformat(s.replace('Z','+00:00'))
@@ -22,15 +37,19 @@ class Session:
         self.sid, self.pwd, self.model, self.effort = path.stem, '?', '?', '?'
         self.total = (0,)*4
         self.offset = 0
+        LOG.debug('Discovered session file: %s', path)
     def read(self):
         with self.path.open('rb') as f:
             if self.path.stat().st_size < self.offset:
                 self.q['truncated file'] += 1
+                LOG.warning('Truncated file: %s', self.path)
                 self.offset = 0
                 self.total = (0,)*4
             f.seek(self.offset)
             while line := f.readline():
-                if not line.endswith(b'\n'): break
+                if not line.endswith(b'\n'):
+                    LOG.debug('Incomplete line at %s:%d', self.path, self.offset)
+                    break
                 self.offset = f.tell()
                 try:
                     r = json.loads(line); p = r.get('payload') or {}; t = r.get('type')
@@ -43,14 +62,22 @@ class Session:
                         if not info: continue
                         ts = timestamp(r['timestamp']); total = usage(info['total_token_usage'])
                         delta = tuple(a-b for a,b in zip(total,self.total))
-                        if not any(delta): self.q['duplicate counter'] += 1; continue
+                        if not any(delta):
+                            self.q['duplicate counter'] += 1
+                            LOG.debug('Duplicate counter: %s:%d', self.path, self.offset)
+                            continue
                         self.total = total
                         if min(delta)<0:
-                            self.q['counter reset (skipped)'] += 1; continue
+                            self.q['counter reset (skipped)'] += 1
+                            LOG.warning('Counter reset: %s:%d', self.path, self.offset)
+                            continue
                         if info.get('last_token_usage') and delta != usage(info['last_token_usage']): self.q['last/total mismatch'] += 1
                         if delta[1]>delta[0] or delta[3]>delta[2]: self.q['invalid delta'] += 1; continue
+                        LOG.debug('Usage event session=%s model=%s effort=%s delta=%s', self.sid, self.model, self.effort, delta)
                         yield dict(time=ts.isoformat(),session=self.sid,pwd=self.pwd,model=self.model,effort=self.effort,**dict(zip(KEYS,delta)))
-                except (ValueError,TypeError,KeyError,AttributeError): self.q['invalid record'] += 1
+                except (ValueError,TypeError,KeyError,AttributeError) as exc:
+                    self.q['invalid record'] += 1
+                    LOG.warning('Invalid record at %s:%d (%s)', self.path, self.offset, type(exc).__name__)
 
 def discover(roots, archive=False):
     return sorted({p.resolve() for root in roots for folder in (('sessions','archived_sessions') if archive else ('sessions',)) for p in (root/folder).rglob('*.jsonl')})
@@ -90,8 +117,11 @@ def groups(rows,key):
 
 def main():
     p=argparse.ArgumentParser(); p.add_argument('mode',nargs='?',choices=['monitor','stats','report'],default='monitor'); p.add_argument('--root',action='append'); p.add_argument('--pricing',type=Path); p.add_argument('--pwd'); p.add_argument('--model'); p.add_argument('--effort'); p.add_argument('--by',choices=['pwd','model','effort','session','day','hour'],default='pwd'); p.add_argument('--format',choices=['text','json','csv'],default='text'); p.add_argument('--output',type=Path)
-    period=p.add_mutually_exclusive_group(); period.add_argument('--today',action='store_true'); period.add_argument('--yesterday',action='store_true'); period.add_argument('--week',action='store_true'); period.add_argument('--month',action='store_true'); period.add_argument('--last'); period.add_argument('--from',dest='since'); p.add_argument('--to'); a=p.parse_args()
+    period=p.add_mutually_exclusive_group(); period.add_argument('--today',action='store_true'); period.add_argument('--yesterday',action='store_true'); period.add_argument('--week',action='store_true'); period.add_argument('--month',action='store_true'); period.add_argument('--last'); period.add_argument('--from',dest='since'); p.add_argument('--to'); p.add_argument('--debug',action='store_true'); p.add_argument('--debug-log',type=Path,default=Path('codex-monitor.log')); a=p.parse_args()
+    configure_logging(a.debug,a.debug_log)
+    LOG.debug('Starting mode=%s',a.mode)
     roots=[Path(x).expanduser() for x in (a.root or [os.getenv('CODEX_ROOT') or os.getenv('CODEX_HOME') or str(Path.home()/'.codex')])]; prices=json.loads(a.pricing.read_text()) if a.pricing else {}; q=Counter(); states={}
+    LOG.debug('Roots: %s; pricing models: %s', roots, list(prices))
     now=datetime.now(UTC); midnight=now.replace(hour=0,minute=0,second=0,microsecond=0); start=midnight; end=now
     if a.yesterday: start,end=midnight-timedelta(days=1),midnight
     elif a.week: start=midnight-timedelta(days=midnight.weekday())
@@ -101,12 +131,15 @@ def main():
     if a.to: end=timestamp(a.to)
     def scan(archive=False):
         for path in discover(roots,archive):
-            s=states.setdefault(path,Session(path,q))
+            if path not in states: states[path]=Session(path,q)
+            s=states[path]
             try:
                 for r in s.read():
                     if any(getattr(a,k) is not None and getattr(a,k)!=r[k] for k in ('pwd','model','effort')): continue
                     r['usd']=cost(r,prices); yield r
-            except OSError: q['unreadable file']+=1
+            except OSError as exc:
+                q['unreadable file']+=1
+                LOG.warning('Cannot read %s: %s',path,type(exc).__name__)
     if a.mode=='monitor':
         for _ in scan(): pass
         print('TIME SESSION MODEL EFFORT INPUT CACHE OUTPUT REASON USD PWD',flush=True)
@@ -114,8 +147,11 @@ def main():
             while True:
                 for r in scan(): print(r['time'],r['session'],r['model'],r['effort'],*(r[k] for k in KEYS),r['usd'] if r['usd'] is not None else 'N/A',r['pwd'],flush=True)
                 time.sleep(.5)
-        except KeyboardInterrupt: return
+        except KeyboardInterrupt:
+            LOG.debug('Monitor stopped')
+            return
     rows=[r for r in scan(True) if start<=timestamp(r['time'])<end]
+    LOG.debug('Historical scan complete: events=%d quality=%s',len(rows),dict(q))
     if a.mode=='report': result=report(rows,q,start,end)
     else:
         data=[dict(group=k,**v) for k,v in groups(rows,a.by)]
