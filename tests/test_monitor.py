@@ -17,7 +17,7 @@ class Tests(unittest.TestCase):
         self.assertIsNone(cost(row, {}))
 
     def test_default(self):
-        self.assertEqual(load_prices(), {})
+        self.assertIn('gpt-6.2-sol', load_prices())
 
     def test_invalid(self):
         with tempfile.TemporaryDirectory() as d:

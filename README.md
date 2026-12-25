@@ -123,7 +123,7 @@ Text output is the default. Each group includes event count, token totals, known
 
 ## 4. Configure API-equivalent pricing
 
-The bundled pricing.json is loaded automatically and initially empty because tariffs have not been verified. Edit it or provide an alternative with --pricing. Each model maps to three USD prices per million tokens, in this order: uncached input, cached input, output.
+The bundled pricing.json is loaded automatically. Edit it or provide an alternative with --pricing. Each model maps to three USD prices per million tokens, in this order: uncached input, cached input, output.
 
 ```json
 {
@@ -167,6 +167,15 @@ Current diagnostic thresholds:
 
 Warnings are heuristics, not proof of inefficiency. Thresholds are currently fixed in the source.
 
+## Thread report
+
+```powershell
+python codex_monitor.py thread --pwd "C:\Projects\ai-ghostworker"
+python codex_monitor.py thread --format json --output thread.json
+```
+
+Selects the latest matching session file by recorded activity, including archived logs. Without --pwd, uses the current directory. Windows paths are matched case-insensitively. A thread matches if any recorded working directory matches; totals cover its entire lifetime, not just that directory. Reports include start and last activity (UTC), first and last user messages, last usage model and effort, last input and cached token counts, context window if available, lifetime totals, priced coverage and data-quality counters. Missing fields are N/A (JSON null). Last cached tokens do not measure current server cache. Duplicate session copies are not merged; the latest file wins. Counter resets retain existing accounting limitations. Prompt text may contain secrets; review before sharing. Text and JSON are supported; period, model and effort filters are rejected.
+
 ## Debug logging
 
 Enable diagnostic logging with `--debug` in any mode. Messages are written simultaneously to the console (stderr) and to an append-only UTF-8 log file, `codex-monitor.log` in the current directory by default.
@@ -183,7 +192,7 @@ Debug output includes session discovery, period boundaries, scan totals and erro
 
 | Argument | Purpose |
 |---|---|
-| monitor / stats / report | Mode; monitor is the default |
+| monitor / stats / report / thread | Mode; monitor is the default |
 | --root PATH | Codex root; repeat for multiple roots |
 | --pricing PATH | JSON price configuration |
 | --pwd PATH | Exact working directory filter |
