@@ -123,7 +123,7 @@ Text output is the default. Each group includes event count, token totals, known
 
 ## 4. Configure API-equivalent pricing
 
-Create a local pricing.json file. Each model maps to three USD prices per million tokens, in this order: uncached input, cached input, output.
+The bundled pricing.json is loaded automatically and initially empty because tariffs have not been verified. Edit it or provide an alternative with --pricing. Each model maps to three USD prices per million tokens, in this order: uncached input, cached input, output.
 
 ```json
 {
@@ -177,7 +177,7 @@ python codex_monitor.py stats --today --debug --debug-log stats-debug.log
 python codex_monitor.py report --week --debug --debug-log report-debug.log --output report.md
 ```
 
-Debug output includes session discovery, token deltas, duplicate counters, resets, malformed records, incomplete lines and unreadable files. Standard output remains separate for usage data. The log may contain local paths and session identifiers; review it before sharing. Debug logging is disabled by default; --debug-log alone does not enable it.
+Debug output includes session discovery, period boundaries, scan totals and errors. Use --trace for individual token events, timestamps, duplicate counters, incomplete lines, prices and period-filter decisions. --trace implies --debug. Standard output remains separate for usage data. The log may contain local paths and session identifiers; review it before sharing. Debug logging is disabled by default; --debug-log alone does not enable it.
 
 ## CLI reference
 
@@ -197,6 +197,7 @@ Debug output includes session discovery, token deltas, duplicate counters, reset
 | --format text/json/csv | Statistics output format |
 | --output PATH | Write statistics or report to a file |
 | --debug | Enable console and file diagnostic logging |
+| --trace | Enable detailed per-event logging (implies --debug) |
 | --debug-log PATH | Debug log path (default: codex-monitor.log) |
 | --help | Show command-line help |
 

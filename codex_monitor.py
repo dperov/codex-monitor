@@ -1,5 +1,6 @@
 import argparse, json, os, time, sys, csv, io
 import logging
+from pricing import load_prices, cost
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from collections import Counter, defaultdict
@@ -10,10 +11,13 @@ LOG = logging.getLogger('codex_monitor')
 LOG.addHandler(logging.NullHandler())
 LOG.propagate = False
 
-def configure_logging(enabled, path):
-    if not enabled:
+TRACE = 5
+logging.addLevelName(TRACE, 'TRACE')
+
+def configure_logging(enabled, path, trace=False):
+    if not (enabled or trace):
         return
-    LOG.setLevel(logging.DEBUG)
+    LOG.setLevel(TRACE if trace else logging.DEBUG)
     LOG.propagate = False
     formatter = logging.Formatter('%(asctime)s %(levelname)s %(message)s')
     for handler in (logging.StreamHandler(sys.stderr), logging.FileHandler(path, encoding='utf-8')):
@@ -48,7 +52,7 @@ class Session:
             f.seek(self.offset)
             while line := f.readline():
                 if not line.endswith(b'\n'):
-                    LOG.debug('Incomplete line at %s:%d', self.path, self.offset)
+                    LOG.log(TRACE, 'Incomplete line at %s:%d', self.path, self.offset)
                     break
                 self.offset = f.tell()
                 try:
@@ -64,7 +68,7 @@ class Session:
                         delta = tuple(a-b for a,b in zip(total,self.total))
                         if not any(delta):
                             self.q['duplicate counter'] += 1
-                            LOG.debug('Duplicate counter: %s:%d', self.path, self.offset)
+                            LOG.log(TRACE, 'Duplicate counter: %s:%d', self.path, self.offset)
                             continue
                         self.total = total
                         if min(delta)<0:
@@ -73,7 +77,7 @@ class Session:
                             continue
                         if info.get('last_token_usage') and delta != usage(info['last_token_usage']): self.q['last/total mismatch'] += 1
                         if delta[1]>delta[0] or delta[3]>delta[2]: self.q['invalid delta'] += 1; continue
-                        LOG.debug('Usage event session=%s model=%s effort=%s delta=%s', self.sid, self.model, self.effort, delta)
+                        LOG.log(TRACE, 'Usage event time=%s session=%s model=%s effort=%s delta=%s', ts.isoformat(), self.sid, self.model, self.effort, delta)
                         yield dict(time=ts.isoformat(),session=self.sid,pwd=self.pwd,model=self.model,effort=self.effort,**dict(zip(KEYS,delta)))
                 except (ValueError,TypeError,KeyError,AttributeError) as exc:
                     self.q['invalid record'] += 1
@@ -82,14 +86,8 @@ class Session:
 def discover(roots, archive=False):
     return sorted({p.resolve() for root in roots for folder in (('sessions','archived_sessions') if archive else ('sessions',)) for p in (root/folder).rglob('*.jsonl')})
 
-def cost(r, prices):
-    p = prices.get(r['model'])
-    if p is None: return None
-    i,c,o,_ = (r[k] for k in KEYS)
-    return ((i-c)*p[0]+c*p[1]+o*p[2])/1e6
-
 def aggregate(rows):
-    return dict(events=len(rows),**{k:sum(r[k] for r in rows) for k in KEYS},usd=sum(r['usd'] for r in rows if r['usd'] is not None),priced=sum(r['usd'] is not None for r in rows))
+    return dict(events=len(rows),**{k:sum(r[k] for r in rows) for k in KEYS},usd=sum(r['usd'] for r in rows if r['usd'] is not None) if any(r['usd'] is not None for r in rows) else None,priced=sum(r['usd'] is not None for r in rows))
 
 def report(rows,q,start,end):
     def esc(x): return str(x).replace('|','\\|').replace('\n',' ')
@@ -97,7 +95,7 @@ def report(rows,q,start,end):
     out += [f'- {k}: {v}' for k,v in aggregate(rows).items()]
     for key in ('pwd','model','effort','session','day','hour'):
         out += [f'## By {key}','| Group | Events | Input | Cached | Output | Reasoning | Known USD | Priced |','|---|---:|---:|---:|---:|---:|---:|---:|']
-        for name,a in groups(rows,key): out.append('| '+' | '.join(map(esc,[name,a['events'],*(a[k] for k in KEYS),round(a['usd'],6),a['priced']]))+' |')
+        for name,a in groups(rows,key): out.append('| '+' | '.join(map(esc,[name,a['events'],*(a[k] for k in KEYS),round(a['usd'],6) if a['usd'] is not None else 'N/A',a['priced']]))+' |')
     out += ['## Diagnostics','Heuristic warnings, not proof of inefficiency.']
     for r in rows:
         i,c,o,z=(r[k] for k in KEYS); flags=[]
@@ -113,14 +111,14 @@ def report(rows,q,start,end):
 def groups(rows,key):
     g=defaultdict(list)
     for r in rows: g[r['time'][:10] if key=='day' else r['time'][:13] if key=='hour' else r[key]].append(r)
-    return sorted(((k,aggregate(v)) for k,v in g.items()),key=lambda x:(-x[1]['usd'],x[0]))
+    return sorted(((k,aggregate(v)) for k,v in g.items()),key=lambda x:(-(x[1]['usd'] or 0),x[0]))
 
 def main():
     p=argparse.ArgumentParser(); p.add_argument('mode',nargs='?',choices=['monitor','stats','report'],default='monitor'); p.add_argument('--root',action='append'); p.add_argument('--pricing',type=Path); p.add_argument('--pwd'); p.add_argument('--model'); p.add_argument('--effort'); p.add_argument('--by',choices=['pwd','model','effort','session','day','hour'],default='pwd'); p.add_argument('--format',choices=['text','json','csv'],default='text'); p.add_argument('--output',type=Path)
-    period=p.add_mutually_exclusive_group(); period.add_argument('--today',action='store_true'); period.add_argument('--yesterday',action='store_true'); period.add_argument('--week',action='store_true'); period.add_argument('--month',action='store_true'); period.add_argument('--last'); period.add_argument('--from',dest='since'); p.add_argument('--to'); p.add_argument('--debug',action='store_true'); p.add_argument('--debug-log',type=Path,default=Path('codex-monitor.log')); a=p.parse_args()
-    configure_logging(a.debug,a.debug_log)
+    period=p.add_mutually_exclusive_group(); period.add_argument('--today',action='store_true'); period.add_argument('--yesterday',action='store_true'); period.add_argument('--week',action='store_true'); period.add_argument('--month',action='store_true'); period.add_argument('--last'); period.add_argument('--from',dest='since'); p.add_argument('--to'); p.add_argument('--debug',action='store_true'); p.add_argument('--trace',action='store_true'); p.add_argument('--debug-log',type=Path,default=Path('codex-monitor.log')); a=p.parse_args()
+    configure_logging(a.debug,a.debug_log,a.trace)
     LOG.debug('Starting mode=%s',a.mode)
-    roots=[Path(x).expanduser() for x in (a.root or [os.getenv('CODEX_ROOT') or os.getenv('CODEX_HOME') or str(Path.home()/'.codex')])]; prices=json.loads(a.pricing.read_text()) if a.pricing else {}; q=Counter(); states={}
+    roots=[Path(x).expanduser() for x in (a.root or [os.getenv('CODEX_ROOT') or os.getenv('CODEX_HOME') or str(Path.home()/'.codex')])]; prices=load_prices(a.pricing); q=Counter(); states={}
     LOG.debug('Roots: %s; pricing models: %s', roots, list(prices))
     now=datetime.now(UTC); midnight=now.replace(hour=0,minute=0,second=0,microsecond=0); start=midnight; end=now
     if a.yesterday: start,end=midnight-timedelta(days=1),midnight
@@ -129,6 +127,7 @@ def main():
     elif a.last: start=now-timedelta(hours=int(a.last[:-1])*(24 if a.last.endswith('d') else 1))
     elif a.since: start=timestamp(a.since)
     if a.to: end=timestamp(a.to)
+    LOG.debug('Period UTC: %s .. %s',start,end)
     def scan(archive=False):
         for path in discover(roots,archive):
             if path not in states: states[path]=Session(path,q)
@@ -136,7 +135,9 @@ def main():
             try:
                 for r in s.read():
                     if any(getattr(a,k) is not None and getattr(a,k)!=r[k] for k in ('pwd','model','effort')): continue
-                    r['usd']=cost(r,prices); yield r
+                    r['usd']=cost(r,prices)
+                    LOG.log(TRACE, 'Priced event time=%s model=%s usd=%s',r['time'],r['model'],r['usd'])
+                    yield r
             except OSError as exc:
                 q['unreadable file']+=1
                 LOG.warning('Cannot read %s: %s',path,type(exc).__name__)
@@ -150,7 +151,13 @@ def main():
         except KeyboardInterrupt:
             LOG.debug('Monitor stopped')
             return
-    rows=[r for r in scan(True) if start<=timestamp(r['time'])<end]
+    rows=[]; outside=0
+    for r in scan(True):
+        accepted=start<=timestamp(r['time'])<end
+        LOG.log(TRACE,'Period filter time=%s accepted=%s',r['time'],accepted)
+        if accepted: rows.append(r)
+        else: outside+=1
+    LOG.debug('Events outside period: %d',outside)
     LOG.debug('Historical scan complete: events=%d quality=%s',len(rows),dict(q))
     if a.mode=='report': result=report(rows,q,start,end)
     else:
